@@ -201,11 +201,13 @@ class VolModelCalibration(BaseModel, ABC, Generic[M]):
         vector with parameter bounds for precise convergence.
         """
         bounds = self.get_bounds()
+        x0 = np.clip(self.get_params(), bounds.lb, bounds.ub)
         stage1 = minimize(
             self.cost_function,
-            self.get_params(),
-            method="L-BFGS-B",
+            x0,
+            method="Nelder-Mead",
             bounds=list(zip(bounds.lb, bounds.ub)),
+            options={"maxfev": 500},
         )
         result = least_squares(
             self.residuals,
@@ -215,7 +217,7 @@ class VolModelCalibration(BaseModel, ABC, Generic[M]):
             ftol=1e-10,
             xtol=1e-10,
             gtol=1e-10,
-            max_nfev=10000,
+            max_nfev=1000,
         )
         self.set_params(result.x)
         return result

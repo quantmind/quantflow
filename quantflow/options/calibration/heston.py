@@ -10,7 +10,7 @@ from quantflow.sp.heston import DoubleHeston, DoubleHestonJ, Heston, HestonJ
 from quantflow.sp.jump_diffusion import D
 
 from ..pricer import OptionPricer
-from .base import VolModelCalibration
+from .base import ModelCalibrationEntryKey, OptionEntry, VolModelCalibration
 
 H = TypeVar("H", bound=Heston)
 
@@ -127,7 +127,7 @@ class DoubleHestonCalibration(VolModelCalibration[DH], Generic[DH]):
         default=1000.0,
         description=(
             "Penalty weight for violating the Feller condition "
-            "$2\\kappa\\theta \\geq \\sigma^2$. Applied during the L-BFGS-B "
+            "$2\\kappa\\theta \\geq \\sigma^2$. Applied during the Nelder-Mead "
             "stage. Set to 0 to disable."
         ),
     )
@@ -235,20 +235,26 @@ class DoubleHestonCalibration(VolModelCalibration[DH], Generic[DH]):
             self.model.heston2.variance_process = h2.variance_process
             self.model.heston2.rho = h2.rho
         if short_options:
-            h1 = Heston(
-                variance_process=self.model.heston1.variance_process.model_copy(),
-                rho=self.model.heston1.rho,
-            )
-            HestonCalibration(
-                pricer=OptionPricer(model=h1),
-                vol_surface=self.vol_surface,
-                options=short_options,
-            ).fit()
-            self.model.heston1.variance_process = h1.variance_process
-            self.model.heston1.rho = h1.rho
+            self._warm_start_short(short_options)
         vp1 = self.model.heston1.variance_process
         vp2 = self.model.heston2.variance_process
         vp1.kappa = max(vp1.kappa, vp2.kappa + 1e-4)
+
+    def _warm_start_short(
+        self, short_options: dict[ModelCalibrationEntryKey, OptionEntry]
+    ) -> None:
+        """Fit a single-factor Heston model to short-dated options."""
+        h1 = Heston(
+            variance_process=self.model.heston1.variance_process.model_copy(),
+            rho=self.model.heston1.rho,
+        )
+        HestonCalibration(
+            pricer=OptionPricer(model=h1),
+            vol_surface=self.vol_surface,
+            options=short_options,
+        ).fit()
+        self.model.heston1.variance_process = h1.variance_process
+        self.model.heston1.rho = h1.rho
 
     def fit(self) -> OptimizeResult:
         """Warm-start then joint two-stage fit."""
@@ -263,11 +269,23 @@ class DoubleHestonJCalibration(DoubleHestonCalibration[DoubleHestonJ[D]], Generi
     [DoubleHestonCalibration][quantflow.options.calibration.heston.DoubleHestonCalibration]
     by appending the jump parameters of `heston1` to the parameter vector and bounds.
 
-    Overrides `warm_start` to fit a full
+    Initialises `heston1` during `warm_start` by fitting a full
     [HestonJCalibration][quantflow.options.calibration.heston.HestonJCalibration]
     to the short-dated options, so that the jump parameters are also initialised
     before the joint optimisation.
     """
+
+    def _warm_start_short(
+        self, short_options: dict[ModelCalibrationEntryKey, OptionEntry]
+    ) -> None:
+        """Fit a HestonJ model to short-dated options so jumps are initialised."""
+        h1 = self.model.heston1.model_copy(deep=True)
+        HestonJCalibration(
+            pricer=OptionPricer(model=h1),
+            vol_surface=self.vol_surface,
+            options=short_options,
+        ).fit()
+        self.model.heston1 = h1
 
     def get_bounds(self) -> Bounds:
         base = super().get_bounds()
