@@ -23,7 +23,7 @@ from .api.volatility import volatility_router
 from .utils.static import HtmlFallbackStaticFiles
 
 
-def crate_app() -> FastAPI:
+def create_app() -> FastAPI:
     load_dotenv()
     log.config()
     app = FastAPI(
@@ -84,5 +84,9 @@ if __name__ == "__main__":
     PORT = int(os.environ.get("MICRO_SERVICE_PORT", "8001"))
     HOST = os.environ.get("MICRO_SERVICE_HOST", "0.0.0.0")
     uvicorn.run(
-        crate_app(), host=HOST, port=PORT, proxy_headers=True, forwarded_allow_ips="*"
+        create_app(),
+        host=HOST,
+        port=PORT,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
     )
