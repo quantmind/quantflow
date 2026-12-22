@@ -4,6 +4,7 @@ import math
 from datetime import datetime, timezone
 from decimal import Decimal
 
+import ccy
 import pytest
 
 from quantflow.rates.interest_rate import Rate
@@ -87,3 +88,46 @@ def test_from_spot_and_forward_expired_returns_zero_rate() -> None:
     forward = Decimal("105")
     r = Rate.from_spot_and_forward(spot, forward, ONE_YEAR, REF_DATE)
     assert r.rate == Decimal("0")
+
+
+@pytest.mark.parametrize(
+    ("tenor", "periods"),
+    [("1y", 1.0), ("6m", 2.0), ("3m", 4.0), ("1m", 12.0)],
+)
+def test_discrete_compounding_discount_and_roundtrip(
+    tenor: str, periods: float
+) -> None:
+    freq = ccy.period(tenor)
+    spot = Decimal("100")
+    forward = Decimal("110.25")
+    ttm = 2.0
+    rate = Rate.from_spot_and_forward(
+        spot, forward, REF_DATE, TWO_YEARS, frequency=freq
+    )
+    expected_rate = periods * ((float(forward / spot) ** (1.0 / (periods * ttm))) - 1.0)
+    assert float(rate.rate) == pytest.approx(expected_rate, rel=1e-4)
+    df = rate.discount_factor(REF_DATE, TWO_YEARS)
+    assert float(df) == pytest.approx(float(spot / forward), rel=1e-5)
+
+    # Zero / negative ttm returns ONE or zero rate cleanly
+    assert rate.discount_factor(ONE_YEAR, REF_DATE) == Decimal("1")
+    expired = Rate.from_spot_and_forward(
+        spot, forward, ONE_YEAR, REF_DATE, frequency=freq
+    )
+    assert expired.rate == Decimal("0")
+    assert expired.frequency == freq
+
+
+def test_discrete_compounding_invalid_inputs() -> None:
+    with pytest.raises(ValueError):
+        Rate.from_number(0.05, frequency=ccy.period("0d")).discount_factor(
+            REF_DATE, ONE_YEAR
+        )
+    with pytest.raises(ValueError):
+        Rate.from_number(-1.5, frequency=ccy.period("1y")).discount_factor(
+            REF_DATE, ONE_YEAR
+        )
+    with pytest.raises(ValueError):
+        Rate.from_spot_and_forward(
+            Decimal("0"), Decimal("100"), REF_DATE, ONE_YEAR, frequency=ccy.period("6m")
+        )

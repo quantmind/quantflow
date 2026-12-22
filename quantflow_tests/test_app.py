@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from fluid.utils.redis import FluidRedis
 
 import app.api.volatility as volatility
-from app.__main__ import crate_app
+from app.__main__ import create_app
 from app.api.deps import RedisCache
 from quantflow.data.yahoo import Yahoo
 from quantflow.options.surface import VolSurfaceLoader
@@ -35,7 +35,7 @@ def mock_fmp() -> AsyncMock:
 
 @pytest.fixture
 def app(mock_fmp: AsyncMock) -> FastAPI:
-    application = crate_app()
+    application = create_app()
     application.state.fmp = mock_fmp
     return application
 

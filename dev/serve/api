@@ -6,7 +6,7 @@ QUANTFLOW_API_PORT=${QUANTFLOW_API_PORT:-8001}
 echo "API: http://127.0.0.1:${QUANTFLOW_API_PORT}"
 
 uv run uvicorn \
-    app.__main__:crate_app \
+    app.__main__:create_app \
     --factory \
     --host 127.0.0.1 \
     --port ${QUANTFLOW_API_PORT} \

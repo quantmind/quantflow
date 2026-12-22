@@ -94,19 +94,22 @@ class Rate(BaseModel, arbitrary_types_allowed=True):
         ] = DayCounter.ACTACT,
     ) -> Self:
         """Calculate rate from spot and forward"""
-        # use Act/365 for now
+        if spot <= ZERO or forward <= ZERO:
+            raise ValueError("Spot and forward prices must be positive")
         ttm = day_counter.dcf(ref_date, maturity_date)
         if ttm <= 0:
             return cls(frequency=frequency, day_counter=day_counter)
+        log_ratio = math.log(float(forward / spot))
         if frequency is None:
-            return cls.from_number(
-                rate=math.log(float(forward / spot)) / ttm,
-                day_counter=day_counter,
-                frequency=frequency,
-            )
+            rate = log_ratio / ttm
         else:
-            # TODO: implement this
-            raise NotImplementedError("Discrete compounding is not implemented yet")
+            m = _compounding_periods(frequency)
+            rate = m * math.expm1(log_ratio / (m * ttm))
+        return cls.from_number(
+            rate=rate,
+            day_counter=day_counter,
+            frequency=frequency,
+        )
 
     def discount_factor(self, ref_date: datetime, maturity_date: datetime) -> Decimal:
         """Calculate discount factor from the rate"""
@@ -115,5 +118,16 @@ class Rate(BaseModel, arbitrary_types_allowed=True):
             return ONE
         if self.frequency is None:
             return Decimal(math.exp(-float(self.rate) * ttm))
-        else:
-            raise NotImplementedError("Discrete compounding is not implemented yet")
+        m = _compounding_periods(self.frequency)
+        rate_per_period = float(self.rate) / m
+        if rate_per_period <= -1.0:
+            raise ValueError("Rate yields a non-positive compounding factor")
+        return Decimal(math.exp(-m * ttm * math.log1p(rate_per_period)))
+
+
+def _compounding_periods(frequency: Period) -> float:
+    """Return compounding periods per year for a frequency period (30/360)."""
+    days = frequency.totaldays
+    if days <= 0:
+        raise ValueError("Compounding frequency period must be positive")
+    return 360.0 / days
