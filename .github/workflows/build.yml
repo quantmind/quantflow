@@ -1,11 +1,7 @@
 name: build
 
 on:
-  push:
-    branches-ignore:
-      - main
-    tags-ignore:
-      - v*
+  pull_request:
 
 jobs:
   build:
