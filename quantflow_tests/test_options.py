@@ -30,7 +30,7 @@ from quantflow.utils.dates import utcnow
 from quantflow_tests.utils import has_plotly
 
 a = np.asarray
-CROSS_SECTIONS = 8
+CROSS_SECTIONS = 12
 
 
 def _make_option(
@@ -132,7 +132,6 @@ def test_black_sensitivities_finite_difference(s: float, ttm: float):
     assert greeks.theta == pytest.approx(theta, rel=1e-4)
 
 
-@pytest.mark.skip(reason="Failing test, needs investigation")
 def test_vol_surface(vol_surface: VolSurface):
     assert vol_surface.ref_date
     ts = vol_surface.term_structure()
@@ -362,7 +361,6 @@ def test_hestonj_calibration_synthetic(vol_surface: VolSurface) -> None:
     assert result.cost < 1e-6
 
 
-@pytest.mark.skip(reason="hangs, needs investigation")
 def test_double_heston_calibration_synthetic(vol_surface: VolSurface) -> None:
     """DoubleHestonCalibration recovers known parameters from synthetic prices."""
     true_model = DoubleHeston(
@@ -383,7 +381,6 @@ def test_double_heston_calibration_synthetic(vol_surface: VolSurface) -> None:
     assert result.cost < 2e-5
 
 
-@pytest.mark.skip(reason="hangs, needs investigation")
 def test_double_heston_jumps_calibration_synthetic(vol_surface: VolSurface) -> None:
     """DoubleHestonJCalibration recovers known parameters from synthetic prices."""
     true_model: DoubleHestonJ[DoubleExponential] = DoubleHestonJ(
