@@ -132,6 +132,68 @@ def test_black_sensitivities_finite_difference(s: float, ttm: float):
     assert greeks.theta == pytest.approx(theta, rel=1e-4)
 
 
+def test_implied_black_volatility_dtypes_and_broadcasting() -> None:
+    # Integer log-strikes with float scalar initial_sigma (2+ and length-1)
+    k_int = np.array([0, 1])
+    prices = bs.black_price(k_int, 0.25, 1.0, 1)
+    res_int = bs.implied_black_volatility(k_int, prices, 1.0, 0.2, 1)
+    assert res_int.converged.dtype == bool
+    assert res_int.converged.all()
+    np.testing.assert_allclose(res_int.values, [0.25, 0.25])
+
+    k_len1 = np.array([0])
+    res_len1 = bs.implied_black_volatility(
+        k_len1, bs.black_price(k_len1, 0.25, 1.0, 1), 1.0, 0.2, 1
+    )
+    assert res_len1.converged.dtype == bool
+    assert bool(res_len1.converged[0]) is True
+    assert res_len1.values[0] == pytest.approx(0.25)
+
+    # Scalar k broadcast against array ttm/price
+    ttms = np.array([0.5, 1.0])
+    vols = np.array([0.2, 0.3])
+    res_bc = bs.implied_black_volatility(
+        0.0, bs.black_price(0.0, vols, ttms, 1), ttms, 0.2, 1
+    )
+    assert res_bc.converged.all()
+    np.testing.assert_allclose(res_bc.values, vols)
+
+    # Non-converged scalar returns boolean False rather than RootResults object
+    res_bad = bs.implied_black_volatility(0.0, 2.0, 1.0, 0.2, 1)
+    assert res_bad.converged.dtype == bool
+    assert bool(res_bad.converged[0]) is False
+
+
+def test_black_sensitivities_zero_expiry_and_zero_vol() -> None:
+    ks = np.array([-0.1, 0.0, 0.1])
+    g_ttm0 = bs.BlackSensitivities.calculate(k=ks, ttm=0.0, s=1.0, iv=0.2)
+    np.testing.assert_allclose(g_ttm0.price, [1.0 - np.exp(-0.1), 0.0, 0.0])
+    np.testing.assert_allclose(g_ttm0.delta, [1.0, 0.5, 0.0])
+    np.testing.assert_allclose(g_ttm0.gamma, 0.0)
+    np.testing.assert_allclose(g_ttm0.vega, 0.0)
+    np.testing.assert_allclose(g_ttm0.volga, 0.0)
+    np.testing.assert_allclose(g_ttm0.vanna, 0.0)
+    np.testing.assert_allclose(g_ttm0.theta, 0.0)
+
+    g_iv0 = bs.BlackSensitivities.calculate(k=-0.1, ttm=1.0, s=-1.0, iv=0.0)
+    assert g_iv0.price == 0.0
+    assert g_iv0.delta == 0.0
+    assert g_iv0.gamma == 0.0
+    assert g_iv0.vega == 0.0
+    assert g_iv0.volga == 0.0
+    assert g_iv0.vanna == 0.0
+    assert g_iv0.theta == 0.0
+
+    # Scalar price broadcast against array k
+    g_from_price = bs.BlackSensitivities.calculate(
+        k=np.array([-0.1, 0.1]),
+        ttm=1.0,
+        s=1.0,
+        price=0.1,
+    )
+    assert np.asarray(g_from_price.iv).shape == (2,)
+
+
 @pytest.mark.skip(reason="Failing test, needs investigation")
 def test_vol_surface(vol_surface: VolSurface):
     assert vol_surface.ref_date

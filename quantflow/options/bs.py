@@ -9,7 +9,7 @@ from scipy.optimize import newton
 from scipy.stats import norm
 from typing_extensions import Annotated, Doc
 
-from ..utils.types import BoolArray, Float, FloatArray, FloatArrayLike
+from ..utils.types import BoolArray, Float, FloatArray, FloatArrayLike, maybe_float
 
 
 class ImpliedVol(NamedTuple):
@@ -118,26 +118,79 @@ class BlackSensitivities(BaseModel, frozen=True, arbitrary_types_allowed=True):
                 initial_sigma=0.2,
                 call_put=s,
             )
-            iv = result.single().value if np.isscalar(price) else result.values
+            is_scalar_out = (
+                np.broadcast_shapes(
+                    np.shape(k), np.shape(price), np.shape(ttm), np.shape(s)
+                )
+                == ()
+            )
+            iv = result.single().value if is_scalar_out else result.values
         else:
             price = black_price(k, iv, ttm, s)
-        sig2 = iv * iv * ttm
-        sig = np.sqrt(sig2)
-        d1 = (-k + 0.5 * sig2) / sig
-        d2 = d1 - sig
-        npd1 = norm.pdf(d1)
-        nd1 = norm.cdf(d1)
-        vega = npd1 * np.sqrt(ttm)
-        return cls(
-            iv=iv,
-            price=price,
-            delta=nd1 - 0.5 * (1 - s),
-            gamma=npd1 / sig,
-            vega=vega,
-            volga=vega * d1 * d2 / iv,
-            vanna=-npd1 * d2 / iv,
-            theta=-npd1 * iv / (2 * np.sqrt(ttm)),
+        terms = _black_terms(k, iv, ttm)
+        s_arr = np.asarray(s, dtype=float)
+        npd1 = norm.pdf(terms.d1)
+        nd1 = norm.cdf(terms.d1)
+        intrinsic_nd1 = np.where(terms.k < 0.0, 1.0, np.where(terms.k > 0.0, 0.0, 0.5))
+        vega = np.where(terms.zero_deg, 0.0, npd1 * terms.safe_sqrt_ttm)
+        delta = np.where(terms.zero_deg, intrinsic_nd1, nd1) - 0.5 * (1.0 - s_arr)
+        gamma = np.where(terms.zero_deg, 0.0, npd1 / terms.safe_sig)
+        safe_iv = np.where(terms.pos, terms.sigma, 1.0)
+        volga = np.where(terms.zero_deg, 0.0, vega * terms.d1 * terms.d2 / safe_iv)
+        vanna = np.where(terms.zero_deg, 0.0, -npd1 * terms.d2 / safe_iv)
+        theta = np.where(
+            terms.zero_deg, 0.0, -npd1 * terms.sigma / (2.0 * terms.safe_sqrt_ttm)
         )
+        return cls(
+            iv=maybe_float(terms.sigma),
+            price=maybe_float(np.asarray(price, dtype=float)),
+            delta=maybe_float(delta),
+            gamma=maybe_float(gamma),
+            vega=maybe_float(vega),
+            volga=maybe_float(volga),
+            vanna=maybe_float(vanna),
+            theta=maybe_float(theta),
+        )
+
+
+class _BlackTerms(NamedTuple):
+    k: FloatArray
+    sigma: FloatArray
+    ttm: FloatArray
+    pos: BoolArray
+    zero_deg: BoolArray
+    safe_sig: FloatArray
+    safe_sqrt_ttm: FloatArray
+    d1: FloatArray
+    d2: FloatArray
+
+
+def _black_terms(
+    k: FloatArrayLike,
+    sigma: FloatArrayLike,
+    ttm: FloatArrayLike,
+) -> _BlackTerms:
+    k_arr = np.asarray(k, dtype=float)
+    sigma_arr = np.asarray(sigma, dtype=float)
+    ttm_arr = np.asarray(ttm, dtype=float)
+    pos = (sigma_arr > 0.0) & (ttm_arr > 0.0)
+    zero_deg = (sigma_arr <= 0.0) | (ttm_arr <= 0.0)
+    sig2 = np.where(pos, sigma_arr * sigma_arr * ttm_arr, 1.0)
+    safe_sig = np.sqrt(sig2)
+    safe_sqrt_ttm = np.where(pos, np.sqrt(np.where(pos, ttm_arr, 1.0)), 1.0)
+    d1 = (-k_arr + 0.5 * sig2) / safe_sig
+    d2 = d1 - safe_sig
+    return _BlackTerms(
+        k=k_arr,
+        sigma=sigma_arr,
+        ttm=ttm_arr,
+        pos=pos,
+        zero_deg=zero_deg,
+        safe_sig=safe_sig,
+        safe_sqrt_ttm=safe_sqrt_ttm,
+        d1=d1,
+        d2=d2,
+    )
 
 
 def black_call(
@@ -203,11 +256,13 @@ def black_price(
     forward price of the underlying asset at time to maturity $\tau$
     and a suitable discount factor if interest rates are non-zero.
     """
-    sig2 = sigma * sigma * ttm
-    sig = np.sqrt(sig2)
-    d1 = (-k + 0.5 * sig2) / sig
-    d2 = d1 - sig
-    return s * norm.cdf(s * d1) - s * np.exp(k) * norm.cdf(s * d2)
+    terms = _black_terms(k, sigma, ttm)
+    s_arr = np.asarray(s, dtype=float)
+    bs_price = s_arr * norm.cdf(s_arr * terms.d1) - s_arr * np.exp(terms.k) * norm.cdf(
+        s_arr * terms.d2
+    )
+    intrinsic = np.maximum(s_arr * (1.0 - np.exp(terms.k)), 0.0)
+    return np.where(terms.zero_deg, intrinsic, bs_price)
 
 
 def black_vega(
@@ -242,10 +297,8 @@ def black_vega(
 
     Same formula for both calls and puts.
     """
-    sig2 = sigma * sigma * ttm
-    sig = np.sqrt(sig2)
-    d1 = (-k + 0.5 * sig2) / sig
-    return norm.pdf(d1) * np.sqrt(ttm)
+    terms = _black_terms(k, sigma, ttm)
+    return np.where(terms.zero_deg, 0.0, norm.pdf(terms.d1) * terms.safe_sqrt_ttm)
 
 
 def implied_black_volatility(
@@ -282,19 +335,48 @@ def implied_black_volatility(
     contains the implied volatility and convergence status.
     Implied volatility is in decimals (0.2 for 20%).
     """
-    if not np.isscalar(k) and np.isscalar(initial_sigma):
-        initial_sigma = np.full_like(k, initial_sigma)
+    shape = np.broadcast_shapes(
+        np.shape(k),
+        np.shape(price),
+        np.shape(ttm),
+        np.shape(initial_sigma),
+        np.shape(call_put),
+    )
+    if shape:
+        k_arr: FloatArrayLike = np.broadcast_to(np.asarray(k, dtype=float), shape)
+        price_arr: FloatArrayLike = np.broadcast_to(
+            np.asarray(price, dtype=float), shape
+        )
+        ttm_arr: FloatArrayLike = np.broadcast_to(np.asarray(ttm, dtype=float), shape)
+        cp_arr: FloatArrayLike = np.broadcast_to(
+            np.asarray(call_put, dtype=float), shape
+        )
+        x0: FloatArrayLike = np.broadcast_to(
+            np.asarray(initial_sigma, dtype=float), shape
+        ).copy()
+    else:
+        k_arr = float(k)
+        price_arr = float(price)
+        ttm_arr = float(ttm)
+        cp_arr = float(call_put)
+        x0 = float(initial_sigma)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         result = newton(
-            lambda x: black_price(k, x, ttm, call_put) - price,
-            initial_sigma,
-            fprime=lambda x: black_vega(k, x, ttm),
+            lambda x: black_price(k_arr, x, ttm_arr, cp_arr) - price_arr,
+            x0,
+            fprime=lambda x: black_vega(k_arr, x, ttm_arr),
             full_output=True,
+            disp=False,
         )
     if hasattr(result, "root"):
-        return ImpliedVols(values=result.root, converged=result.converged)
-    else:
         return ImpliedVols(
-            values=np.asarray([result[0]]), converged=np.asarray([result[1]])
+            values=np.asarray(result.root, dtype=float),
+            converged=np.asarray(result.converged, dtype=bool),
         )
+    values = np.atleast_1d(np.asarray(result[0], dtype=float))
+    converged = bool(result[1].converged)
+    return ImpliedVols(
+        values=values,
+        converged=np.full(values.shape, converged, dtype=bool),
+    )
