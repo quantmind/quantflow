@@ -35,7 +35,7 @@ jobs:
       - name: install rops
         uses: quantmind/rops/.github/actions/setup-rops@main
         env:
-          GITHUB_TOKEN: ${{ secrets.TOKEN_DEPLOYMENT }}
+          GITHUB_TOKEN: ${{ github.token }}
       - name: build amd64
         run: rops docker build ${{ inputs.image-name }}
       - name: push amd64
@@ -63,7 +63,7 @@ jobs:
       - name: install rops
         uses: quantmind/rops/.github/actions/setup-rops@main
         env:
-          GITHUB_TOKEN: ${{ secrets.TOKEN_DEPLOYMENT }}
+          GITHUB_TOKEN: ${{ github.token }}
       - name: build arm64
         run: rops docker build ${{ inputs.image-name }}
       - name: push arm64
@@ -85,6 +85,6 @@ jobs:
       - name: install rops
         uses: quantmind/rops/.github/actions/setup-rops@main
         env:
-          GITHUB_TOKEN: ${{ secrets.TOKEN_DEPLOYMENT }}
+          GITHUB_TOKEN: ${{ github.token }}
       - name: create manifest
         run: rops docker manifest ${{ inputs.image-name }}

@@ -18,10 +18,20 @@ jobs:
       deployments: write
     needs: image
     steps:
+      # a deployment created with github.token would not trigger the deploy
+      # workflow, so it is created with a token of the metablock-io App
+      - name: App token
+        uses: actions/create-github-app-token@v2
+        id: app-token
+        with:
+          app-id: 67837
+          private-key: ${{ secrets.METABLOCK_IO_APP_PRIVATE_KEY }}
+          owner: quantmind
+          repositories: quantflow
       - uses: chrnorm/deployment-action@v2
         name: Create GitHub deployment
         id: deployment
         with:
-          token: "${{ secrets.TOKEN_DEPLOYMENT }}"
+          token: "${{ steps.app-token.outputs.token }}"
           environment: prod
           payload: '{"tag": "main-${{ github.sha }}"}'

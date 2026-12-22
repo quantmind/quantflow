@@ -8,23 +8,36 @@ jobs:
     # stack of fluid-hft: it runs as the deploy role, so the job gets its AWS
     # credentials from CodeBuild
     runs-on: codebuild-quantmind-quantflow-deploy-${{ github.run_id }}-${{ github.run_attempt }}
+    # the environment makes the subject of the GitHub Actions token
+    # repo:quantmind/quantflow:environment:<env>, the identity of the app
+    # user the job signs in to the metablock API as
+    environment: ${{ github.event.deployment.environment }}
     permissions:
       contents: read
+      id-token: write
     env:
       K8S_ENV: ${{ github.event.deployment.environment }}
       IMAGE_TAG: ${{ github.event.deployment.payload.tag }}
-      METABLOCK_API_TOKEN: ${{ secrets.METABLOCK_API_TOKEN }}
-      METABLOCK_ORG_ID: ${{ secrets.METABLOCK_ORG_ID }}
       RUST_LOG: info
       # rops looks up the latest helm and helm-secrets releases on GitHub
-      GITHUB_TOKEN: ${{ secrets.TOKEN_DEPLOYMENT }}
+      GITHUB_TOKEN: ${{ github.token }}
 
     steps:
+      # token of the metablock-io App, to update the deployment status and to
+      # check out the private metaplatform repo
+      - name: App token
+        uses: actions/create-github-app-token@v2
+        id: app-token
+        with:
+          app-id: 67837
+          private-key: ${{ secrets.METABLOCK_IO_APP_PRIVATE_KEY }}
+          owner: quantmind
+          repositories: quantflow,metaplatform
       - name: Update deployment status (in_progress)
         if: success()
         uses: chrnorm/deployment-status@v2
         with:
-          token: "${{ secrets.TOKEN_DEPLOYMENT }}"
+          token: "${{ steps.app-token.outputs.token }}"
           deployment-id: ${{ github.event.deployment.id }}
           state: "in_progress"
       - name: checkout repo
@@ -36,7 +49,7 @@ jobs:
         with:
           repository: quantmind/metaplatform
           path: metaplatform
-          token: ${{ secrets.TOKEN_DEPLOYMENT }}
+          token: ${{ steps.app-token.outputs.token }}
       # the Kubernetes API endpoint is private: the runner joins the tailnet
       # for the length of the job and reaches it through the vpc-router
       # Connector of the tailscale-connector chart in fluid-hft
@@ -49,7 +62,7 @@ jobs:
       - name: install rops
         uses: quantmind/rops/.github/actions/setup-rops@main
         env:
-          GITHUB_TOKEN: ${{ secrets.TOKEN_DEPLOYMENT }}
+          GITHUB_TOKEN: ${{ github.token }}
       # the CodeBuild runner image does not ship helm
       - name: install helm
         run: |
@@ -57,6 +70,7 @@ jobs:
           helm version
       - name: Install mozilla sops
         uses: mdgreenwald/mozilla-sops-action@v1.4.1
+      # rolls out the chart, then applies its block to metablock
       - name: deploy quantflow
         run: |
           rops charts update
@@ -65,11 +79,6 @@ jobs:
           --env ${K8S_ENV} \
           --set image.tag=${IMAGE_TAG} \
           --wait
-      - name: Update ingress configuration
-        uses: quantmind/metablock-ingress@v2
-        with:
-          space: quantmind
-          path: dev/blocks
       # tailscaled keeps running after the job, and a CodeBuild build only
       # ends once every process in it has exited, so stop it, even when an
       # earlier step failed. Logging out also removes the runner from the
@@ -83,13 +92,13 @@ jobs:
         if: success()
         uses: chrnorm/deployment-status@v2
         with:
-          token: "${{ secrets.TOKEN_DEPLOYMENT }}"
+          token: "${{ steps.app-token.outputs.token }}"
           deployment-id: ${{ github.event.deployment.id }}
           state: "success"
       - name: Update deployment status (failure)
         if: failure()
         uses: chrnorm/deployment-status@v2
         with:
-          token: "${{ secrets.TOKEN_DEPLOYMENT }}"
+          token: "${{ steps.app-token.outputs.token }}"
           deployment-id: ${{ github.event.deployment.id }}
           state: "failure"

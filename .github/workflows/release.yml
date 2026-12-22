@@ -38,7 +38,7 @@ jobs:
       - name: install rops
         uses: quantmind/rops/.github/actions/setup-rops@main
         env:
-          GITHUB_TOKEN: ${{ secrets.TOKEN_DEPLOYMENT }}
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: install taplo
         run: rops tools update taplo

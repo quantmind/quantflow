@@ -13,3 +13,6 @@ envs = { prod = "metablock-eks2" }
 vars = "metaplatform"
 config = "dev/charts.yaml"
 default_namespace = "fluid"
+
+[blocks]
+default_space = "quantmind"

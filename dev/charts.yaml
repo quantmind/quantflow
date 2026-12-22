@@ -2,3 +2,17 @@ quantflow:
   chart: ./dev/helm
   namespace: fluid
   append-namespace: false
+  block:
+    name: quantflow
+    upstream: http://quantflow-app.fluid.svc
+    tags:
+      - docs
+    routes:
+      - name: service
+        protocols:
+          - https
+        paths:
+          - /
+        tags:
+          - public
+          - quantmind
