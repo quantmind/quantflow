@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from quantflow.rates.calibration import tenor_to_years
-from quantflow.rates.cir import CIRCurve
+from quantflow.rates.cir import CIRCurve, CIRStateSpaceModel, _cir_ukf_loglik
 
 
 def test_cir_process_mapping() -> None:
@@ -169,3 +169,59 @@ def test_cir_calibrate_historical_rates_recovers_parameters() -> None:
 def test_cir_filtered_short_rate_requires_fit() -> None:
     with pytest.raises(AttributeError):
         CIRCurve().calibrator().filtered_short_rate
+
+
+@pytest.mark.parametrize("n_tenors", [1, 4])
+def test_cir_ukf_loglik_matches_state_space_filter(n_tenors: int) -> None:
+    curve = CIRCurve(
+        rate=Decimal("0.04"),
+        kappa=Decimal("0.6"),
+        theta=Decimal("0.04"),
+        sigma=Decimal("0.05"),
+    )
+    tenors = ["3m", "6m", "1y", "5y"][:n_tenors]
+    panel = _simulate_cir_panel(curve, tenors, n_obs=40, dt=1 / 52, noise=1e-4, seed=3)
+    ttm = np.array([tenor_to_years(s) for s in tenors], dtype=float)
+    rates = panel.to_numpy(dtype=float)
+    h = 1e-4
+    step = 1 / 52
+    ref = (
+        CIRStateSpaceModel(curve=curve, ttm=ttm, dt=step, h=h)
+        .unscented_filter(rates)
+        .filter()
+    )
+    fast = _cir_ukf_loglik(
+        float(curve.kappa),
+        float(curve.theta),
+        float(curve.sigma),
+        h,
+        ttm,
+        rates,
+        step,
+    )
+    assert fast == pytest.approx(ref, rel=1e-8)
+
+
+def test_cir_calibrate_historical_rates_edge_cases() -> None:
+    ttm = np.array([0.25, 1.0, 5.0], dtype=float)
+    # Single observation row and tiny positive rates stay valid without error
+    single = np.array([[1e-5, 1e-5, 1e-5]], dtype=float)
+    fitted_single = (
+        CIRCurve()
+        .calibrator()
+        .calibrate_historical_rates(ttm, single, np.empty(0, dtype=float))
+    )
+    assert fitted_single.process().is_positive is True
+
+    # Multiple small near-zero observations keep fitted parameters strictly positive
+    flat_low = np.full((25, 3), 1e-6, dtype=float)
+    fitted_low = (
+        CIRCurve()
+        .calibrator()
+        .calibrate_historical_rates(ttm, flat_low, np.full(24, 1 / 52, dtype=float))
+    )
+    process = fitted_low.process()
+    assert process.kappa > 0.0
+    assert process.theta > 0.0
+    assert process.sigma > 0.0
+    assert process.is_positive is True

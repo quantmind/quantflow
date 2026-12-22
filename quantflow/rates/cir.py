@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from decimal import Decimal
 from typing import Literal
 
@@ -166,17 +167,8 @@ class CIRCurve(YieldCurve):
         """
         arr = np.asarray(ttm, dtype=float)
         ttma = np.maximum(arr, 0.0)
-        kappa = float(self.kappa)
-        theta = float(self.theta)
-        sigma = float(self.sigma)
-        sigma2 = sigma * sigma
-        gamma = np.sqrt(kappa * kappa + 2.0 * sigma2)
-        gamma_m_kappa = gamma - kappa
-        emgt = np.exp(-gamma * ttma)
-        de = (gamma + kappa) + gamma_m_kappa * emgt
-        b = 2.0 * (1.0 - emgt) / de
-        log_a = (2.0 * kappa * theta / sigma2) * (
-            np.log(2.0 * gamma) - 0.5 * gamma_m_kappa * ttma - np.log(de)
+        log_a, b = _cir_affine_coefficients(
+            float(self.kappa), float(self.theta), float(self.sigma), ttma
         )
         return maybe_float(log_a), maybe_float(b)
 
@@ -434,20 +426,31 @@ class CIRCurveCalibration(YieldCurveCalibration[CIRCurve]):
             model = CIRStateSpaceModel(curve=curve, ttm=ttm, dt=step, h=h)
             return model.unscented_filter(rates)
 
-        theta0 = max(float(np.mean(rates)), 1e-4)
+        theta0 = min(max(float(np.mean(rates)), 1e-5), 0.99)
         short = rates[:, int(np.argmin(ttm))]
         short_mean = max(float(np.mean(short)), 1e-4)
-        sigma0 = max(float(np.std(np.diff(short)) / np.sqrt(step * short_mean)), 1e-4)
+        sigma0 = (
+            max(float(np.std(np.diff(short)) / np.sqrt(step * short_mean)), 1e-4)
+            if rates.shape[0] > 1
+            else 0.05
+        )
         rho0 = min(max(sigma0 / np.sqrt(2.0 * 0.5 * theta0), 0.01), 0.99)
-        h0 = max(float(np.std(rates - rates.mean(axis=0))) / 10.0, 1e-5)
+        h0 = min(max(float(np.std(rates - rates.mean(axis=0))) / 10.0, 1e-5), 0.5)
         x0 = np.array(
             [np.log(0.5), np.log(theta0), np.log(rho0 / (1.0 - rho0)), np.log(h0)]
         )
+        bounds = [
+            (np.log(1e-4), np.log(1000.0)),
+            (np.log(1e-6), np.log(1.0)),
+            (-9.0, 9.0),
+            (np.log(1e-8), np.log(1.0)),
+        ]
 
         def neg_loglik(x: np.ndarray) -> float:
-            return -filtered(*unpack(x)).filter()
+            ll = _cir_ukf_loglik(*unpack(x), ttm, rates, step)
+            return -ll if np.isfinite(ll) else 1e30
 
-        result = minimize(neg_loglik, x0, method="Nelder-Mead")
+        result = minimize(neg_loglik, x0, method="Nelder-Mead", bounds=bounds)
         kappa, theta, sigma, h = unpack(result.x)
         ukf = filtered(kappa, theta, sigma, h)
         ukf.filter()
@@ -459,3 +462,107 @@ class CIRCurveCalibration(YieldCurveCalibration[CIRCurve]):
         c.theta = Decimal(str(round(theta, 10)))
         c.sigma = Decimal(str(round(sigma, 10)))
         return c
+
+
+def _cir_affine_coefficients(
+    kappa: float,
+    theta: float,
+    sigma: float,
+    ttm: FloatArray,
+) -> tuple[FloatArray, FloatArray]:
+    """Compute CIR log-discount affine coefficients $(A(\\tau), B(\\tau))$."""
+    sigma2 = sigma * sigma
+    gamma = math.sqrt(kappa * kappa + 2.0 * sigma2)
+    gamma_m_kappa = gamma - kappa
+    emgt = np.exp(-gamma * ttm)
+    de = (gamma + kappa) + gamma_m_kappa * emgt
+    b = 2.0 * (1.0 - emgt) / de
+    log_a = (2.0 * kappa * theta / sigma2) * (
+        math.log(2.0 * gamma) - 0.5 * gamma_m_kappa * ttm - np.log(de)
+    )
+    return log_a, b
+
+
+def _cir_ukf_loglik(
+    kappa: float,
+    theta: float,
+    sigma: float,
+    h: float,
+    ttm: FloatArray,
+    rates: FloatArray,
+    step: float,
+) -> float:
+    """Fast scalar UKF log-likelihood for [CIRStateSpaceModel][.CIRStateSpaceModel].
+
+    Uses Sherman-Morrison inversion and orthogonal residual projection for the
+    linear affine observation model with isotropic measurement noise $h^2 I$,
+    matching
+    [UnscentedKalmanFilter][quantflow.ta.kalman.UnscentedKalmanFilter] without
+    per-step Pydantic distribution allocations or dense matrix solves.
+    """
+    log_a, b = _cir_affine_coefficients(kappa, theta, sigma, ttm)
+    coeff = b / ttm
+    hh = float(coeff @ coeff)
+    if hh <= 0.0:
+        return -math.inf
+    z = rates + log_a / ttm
+    hz = z @ coeff
+    z_perp = z - np.outer(hz / hh, coeff)
+    perp2 = np.einsum("ij,ij->i", z_perp, z_perp)
+
+    n_y = ttm.size
+    h2 = h * h
+    c_ll = -0.5 * (n_y * math.log(2.0 * math.pi) + (n_y - 1) * math.log(h2))
+    inv_h2 = 1.0 / h2
+    phi = math.exp(-kappa * step)
+    one_m_phi = 1.0 - phi
+    theta_1mp = theta * one_m_phi
+    q_scale = sigma * sigma * one_m_phi / kappa
+    q_const = 0.5 * theta_1mp
+
+    # UnscentedKalmanFilter defaults for 1d state (alpha=1e-3, beta=2.0, kappa=0.0)
+    alpha = 1e-3
+    beta = 2.0
+    lmda = alpha * alpha - 1.0
+    np_l = 1.0 + lmda
+    wm0 = lmda / np_l
+    wm1 = 0.5 / np_l
+    wc0 = wm0 + 1.0 - alpha * alpha + beta
+    wc1 = wm1
+
+    x = theta
+    cov = sigma * sigma * theta / (2.0 * kappa)
+    log_lik = 0.0
+    for t in range(rates.shape[0]):
+        if t > 0:
+            s_scaled = np_l * cov
+            step_s = math.sqrt(s_scaled) if s_scaled > 0.0 else 0.0
+            s0 = x if x > 0.0 else 0.0
+            s1 = max(x + step_s, 0.0)
+            s2 = max(x - step_s, 0.0)
+            m0 = phi * s0 + theta_1mp
+            m1 = phi * s1 + theta_1mp
+            m2 = phi * s2 + theta_1mp
+            v0 = q_scale * (phi * s0 + q_const)
+            v1 = q_scale * (phi * s1 + q_const)
+            v2 = q_scale * (phi * s2 + q_const)
+            x_new = wm0 * m0 + wm1 * (m1 + m2)
+            dm0 = m0 - x_new
+            dm1 = m1 - x_new
+            dm2 = m2 - x_new
+            cov = (
+                wc0 * dm0 * dm0
+                + wc1 * (dm1 * dm1 + dm2 * dm2)
+                + wm0 * v0
+                + wm1 * (v1 + v2)
+            )
+            if cov < 0.0:
+                cov = 0.0
+            x = x_new
+        denom = h2 + cov * hh
+        ce = float(hz[t]) - x * hh
+        quad = float(perp2[t]) * inv_h2 + (ce * ce) / (hh * denom)
+        log_lik += c_ll - 0.5 * (math.log(denom) + quad)
+        x = x + (cov / denom) * ce
+        cov = cov * h2 / denom
+    return log_lik
